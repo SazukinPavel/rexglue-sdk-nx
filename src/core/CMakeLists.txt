@@ -111,6 +111,7 @@ elseif(REXGLUE_PLATFORM_SWITCH)
         threading_switch.cpp dynlib_switch.cpp exception_handler_switch.cpp
         fiber_switch.cpp guest_memory_switch.cpp mapped_memory_switch.cpp
         memory_switch.cpp seh_switch.cpp switch_libc_supplement.c
+        sdl3_shim_switch.cpp
     )
 endif()
 
