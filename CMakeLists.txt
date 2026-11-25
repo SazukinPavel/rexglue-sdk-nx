@@ -338,8 +338,10 @@ message(STATUS "===========================================")
 
 include(cmake/rexglue_export_targets.cmake)
 
-# SDK install/export rules (skipped when consumed as a subdirectory)
-if(PROJECT_IS_TOP_LEVEL)
+# SDK install/export rules (skipped when consumed as a subdirectory, and on the
+# Switch, where a title links the SDK statically from source and nothing is
+# installed)
+if(PROJECT_IS_TOP_LEVEL AND NOT REXGLUE_PLATFORM_SWITCH)
     include(cmake/rexglue_devenv.cmake)
     include(cmake/rexglue_install.cmake)
 else()

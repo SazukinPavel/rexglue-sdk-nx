@@ -46,6 +46,8 @@ bool WantsPointerAt(const ImVec2& position) {
   ImGuiWindow* hovered_window_under_moving_window = nullptr;
   ImGui::FindHoveredWindowEx(position, false, &hovered_window, &hovered_window_under_moving_window);
   return ImGui::GetIO().WantCaptureMouse || hovered_window != nullptr;
+}
+
 // Scale of the menus. On the Switch the window is 1280x720 in handheld mode and 1920x1080 docked (and with
 // Reverse-NX's Fake Docked), with the medium DPI in both cases: at 1080p the menus had the same pixels and took
 // up a third less of the screen. Here they are always drawn on a logical canvas of 720 lines, which the immediate
