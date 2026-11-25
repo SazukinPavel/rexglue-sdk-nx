@@ -129,10 +129,12 @@ static void* native_memchr(const void* ptr, int val, size_t n) {
 // Xbox/VMX-optimized variants (same semantics, native speed)
 // ---------------------------------------------------------------------------
 
+// memmove: a game's own block copy hooked here may be called with overlapping ranges that its forward copy handled.
 static void* native_XMemCpy(void* dst, const void* src, size_t n) {
   if (CopyRemapped(dst, src, n))
     return dst;
-  return std::memcpy(dst, src, n);
+  // memmove, not memcpy (nx-mod): guest copies may overlap.
+  return std::memmove(dst, src, n);
 }
 
 static void* native_XMemSet(void* dst, int val, size_t n) {

@@ -237,8 +237,11 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry, const std::string_view p
     // If the cached entry does not exist on host anymore, invalidate it.
     // Use the entry's own host_path (not parent + name) because in a merged
     // overlay tree, parent and child may point to different host directories.
+    //
+    // Only on writable entries (nx-mod): on a read-only device (the game data)
+    // it can never say no, and on the Switch SD every stat costs time.
     const auto* host_entry = dynamic_cast<const HostPathEntry*>(entry);
-    if (host_entry) {
+    if (host_entry && !entry->is_read_only()) {
       if (!std::filesystem::exists(host_entry->host_path())) {
         entry->Delete();
         entry = nullptr;

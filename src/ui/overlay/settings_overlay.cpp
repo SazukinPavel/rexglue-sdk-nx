@@ -21,11 +21,29 @@
 
 #include <algorithm>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
 
 namespace rex::ui {
+
+// nfsmw: cvars the app removes from the menu (OcultarAjustesEnMenu).
+namespace {
+std::mutex& MutexAjustesOcultos() {
+  static std::mutex mutex;
+  return mutex;
+}
+std::set<std::string>& AjustesOcultos() {
+  static std::set<std::string> ocultos;
+  return ocultos;
+}
+}  // namespace
+
+void OcultarAjustesEnMenu(const std::vector<std::string>& nombres) {
+  std::lock_guard<std::mutex> cerrojo(MutexAjustesOcultos());
+  AjustesOcultos().insert(nombres.begin(), nombres.end());
+}
 
 SettingsDialog::SettingsDialog(ImGuiDrawer* imgui_drawer, std::filesystem::path config_path,
                                rex::input::InputSystem* input_system, std::string window_title)
@@ -177,11 +195,17 @@ void SettingsDialog::OnDraw(ImGuiIO& io) {
   }
 
   auto& registry = rex::cvar::GetRegistry();
+  // nfsmw: hidden cvars are not listed, and a category with nothing visible does not show either.
+  std::set<std::string> ocultos;
+  {
+    std::lock_guard<std::mutex> cerrojo(MutexAjustesOcultos());
+    ocultos = AjustesOcultos();
+  }
 
   // Collect sorted unique category paths.
   std::set<std::string> category_set;
   for (auto& entry : registry) {
-    if (!entry.hidden) {
+    if (!entry.hidden && !ocultos.count(entry.name)) {
       category_set.insert(entry.category);
     }
   }
@@ -261,7 +285,9 @@ void SettingsDialog::OnDraw(ImGuiIO& io) {
             flags |= ImGuiTreeNodeFlags_Selected;
         }
         bool open = ImGui::TreeNodeEx(node.label.c_str(), flags);
-        if (ImGui::IsItemClicked() && node.has_direct_entries) {
+        // IsItemActivated also covers confirming with the controller; IsItemClicked,
+        // only the mouse.
+        if ((ImGui::IsItemClicked() || ImGui::IsItemActivated()) && node.has_direct_entries) {
           selected_category_ = node.full_path;
         }
         if (open) {
@@ -277,7 +303,7 @@ void SettingsDialog::OnDraw(ImGuiIO& io) {
   if (selected_category_.empty())
     root_flags |= ImGuiTreeNodeFlags_Selected;
   bool root_open = ImGui::TreeNodeEx(root_label.c_str(), root_flags);
-  if (ImGui::IsItemClicked()) {
+  if (ImGui::IsItemClicked() || ImGui::IsItemActivated()) {
     selected_category_.clear();
   }
   if (root_open) {
@@ -310,9 +336,12 @@ void SettingsDialog::OnDraw(ImGuiIO& io) {
            (cat.size() > 15 && cat.compare(0, 15, "Input/Keybinds/") == 0);
   };
 
+  // One value panel per category: when the category changes, the controller
+  // enters at its first value and not at a remembered one that is no longer shown.
+  ImGui::PushID(selected_category_.c_str());
   ImGui::BeginChild("##cvars", ImVec2(0, -30.0f), false);
   for (auto& entry : registry) {
-    if (entry.hidden) {
+    if (entry.hidden || ocultos.count(entry.name)) {
       continue;
     }
     // Filter by category (unless searching).
@@ -476,6 +505,7 @@ void SettingsDialog::OnDraw(ImGuiIO& io) {
     ImGui::PopID();
   }
   ImGui::EndChild();
+  ImGui::PopID();
 
   // Bottom bar: Save button.
   ImGui::Separator();

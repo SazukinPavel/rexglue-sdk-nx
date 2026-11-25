@@ -31,10 +31,17 @@ if(REXGLUE_ENABLE_PERF_COUNTERS)
     add_compile_definitions($<$<NOT:$<CONFIG:Release>>:REXGLUE_ENABLE_PERF_COUNTERS>)
 endif()
 
+option(REXGLUE_PLATFORM_SWITCH             "Build for Nintendo Switch (devkitA64 + libnx; set by the toolchain file)" OFF)
+option(REXGLUE_SWITCH_DEKO3D               "Switch: title-provided deko3d renderer, no Vulkan or NVK" OFF)
+
 # Graphics backend selection
 # D3D12: Windows only, ON by default.
 # Vulkan: Cross-platform, ON by default on Linux/Android, OFF by default on Windows.
-if(WIN32)
+if(REXGLUE_PLATFORM_SWITCH)
+    # deko3d is the renderer; the title provides it. No desktop backend.
+    set(REXGLUE_USE_D3D12 OFF)
+    set(REXGLUE_USE_VULKAN OFF)
+elseif(WIN32)
     option(REXGLUE_USE_D3D12  "Enable D3D12 graphics backend" ON)
     option(REXGLUE_USE_VULKAN "Enable Vulkan graphics backend" OFF)
 elseif(ANDROID)
@@ -45,12 +52,15 @@ else()
     option(REXGLUE_USE_VULKAN "Enable Vulkan graphics backend" ON)
 endif()
 
-if(NOT REXGLUE_USE_D3D12 AND NOT REXGLUE_USE_VULKAN)
-    message(FATAL_ERROR "At least one graphics backend must be enabled (REXGLUE_USE_D3D12 or REXGLUE_USE_VULKAN)")
+if(REXGLUE_SWITCH_DEKO3D AND NOT REXGLUE_PLATFORM_SWITCH)
+    message(FATAL_ERROR "REXGLUE_SWITCH_DEKO3D is for the Nintendo Switch build only")
+endif()
+if(NOT REXGLUE_USE_D3D12 AND NOT REXGLUE_USE_VULKAN AND NOT REXGLUE_SWITCH_DEKO3D)
+    message(FATAL_ERROR "At least one graphics backend must be enabled (REXGLUE_USE_D3D12, REXGLUE_USE_VULKAN, or REXGLUE_SWITCH_DEKO3D)")
 endif()
 
 if (REXGLUE_ENABLE_FIDELITYFX AND
-    NOT (REXGLUE_USE_VULKAN OR REXGLUE_USE_D3D12))
+    NOT (REXGLUE_USE_VULKAN OR REXGLUE_USE_D3D12 OR REXGLUE_SWITCH_DEKO3D))
     message(FATAL_ERROR
         "REXGLUE_ENABLE_FIDELITYFX requires at least one graphics backend")
 endif()
@@ -62,6 +72,10 @@ set(REXGLUE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_helpers.cmake)
+
+if(REXGLUE_PLATFORM_SWITCH)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_switch.cmake)
+endif()
 
 if(UNIX AND NOT APPLE AND NOT ANDROID)
     # Keep installed binaries self-contained by resolving shared libs relative
@@ -82,8 +96,13 @@ elseif(APPLE)
     set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
 endif()
 
-# Enforce a Clang toolchain (LLVM Clang or Apple's Clang)
-if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(Apple)?Clang$")
+# Enforce a Clang toolchain (LLVM Clang or Apple's Clang). Nintendo Switch is the
+# exception: devkitA64 ships only GCC, which builds the runtime and generated code.
+if(REXGLUE_PLATFORM_SWITCH)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        message(FATAL_ERROR "The Nintendo Switch build uses devkitA64's GCC (switch toolchain file)")
+    endif()
+elseif(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(Apple)?Clang$")
     message(FATAL_ERROR "ReXGlue requires the Clang compiler (LLVM Clang or AppleClang). Please set CMAKE_CXX_COMPILER to clang++")
 endif()
 
@@ -138,7 +157,9 @@ endif()
 # Global compile options
 add_compile_options(
     -fno-strict-aliasing
-    -ffp-model=strict
+    # GCC (Switch) has no -ffp-model; -ffp-contract=off stops FMA fusion that
+    # drifts from the PPC results. Clang keeps -ffp-model=strict.
+    $<IF:$<CXX_COMPILER_ID:GNU>,-ffp-contract=off,-ffp-model=strict>
     $<$<CONFIG:DEBUG>:-g>
     $<$<CONFIG:DEBUG>:-O0>
     $<$<CONFIG:RELEASE>:-O3>
@@ -156,7 +177,13 @@ if(APPLE AND CMAKE_OSX_ARCHITECTURES)
     list(GET CMAKE_OSX_ARCHITECTURES 0 REX_TARGET_PROCESSOR)
 endif()
 
-if(ANDROID)
+if(REXGLUE_PLATFORM_SWITCH)
+    # Horizon on aarch64. Detected via __SWITCH__ (rex/platform.h);
+    # CMAKE_SYSTEM_NAME is Generic, so neither WIN32 nor UNIX is set.
+    set(REX_PLATFORM "switch-arm64")
+    include_directories(BEFORE SYSTEM ${CMAKE_CURRENT_SOURCE_DIR}/switch_compat)
+    add_compile_definitions(REX_PLATFORM_SWITCH=1)
+elseif(ANDROID)
     # Android must be checked before generic UNIX: CMAKE_SYSTEM_NAME is
     # "Android" and both UNIX and LINUX are true, but the build environment
     # (NDK toolchain, Bionic libc, no X11/Wayland) differs substantially.
@@ -205,7 +232,8 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rex_pch.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rex_version.cmake)
 rex_resolve_version(REXGLUE_FULL_VERSION
     FLOOR_MAJOR ${PROJECT_VERSION_MAJOR}
-    FLOOR_MINOR ${PROJECT_VERSION_MINOR})
+    FLOOR_MINOR ${PROJECT_VERSION_MINOR}
+    SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # Strip the -id trailer (if any) for the numeric-only version.
 string(REGEX REPLACE "-.*$" "" REXGLUE_NUMERIC_VERSION "${REXGLUE_FULL_VERSION}")
@@ -276,9 +304,14 @@ add_subdirectory(src/audio)
 add_subdirectory(src/graphics)
 add_subdirectory(src/system)
 add_subdirectory(src/kernel)
-add_subdirectory(src/codegen)
-add_subdirectory(src/discord)
-add_subdirectory(src/rexglue)
+if(NOT REXGLUE_PLATFORM_SWITCH)
+    # Host-only: the recompiler and its CLI generate each game's C++ ahead of
+    # time. A Switch build consumes already-generated sources and needs neither.
+    # Discord RPC talks to a desktop client, which the Switch does not have.
+    add_subdirectory(src/codegen)
+    add_subdirectory(src/discord)
+    add_subdirectory(src/rexglue)
+endif()
 
 # Add tests subdirectory if tests are enabled
 if(REXGLUE_BUILD_TESTS)
@@ -303,6 +336,8 @@ message(STATUS "  Tracy: ${REXGLUE_ENABLE_TRACY}")
 message(STATUS "  Perf Counters: ${REXGLUE_ENABLE_PERF_COUNTERS}")
 message(STATUS "===========================================")
 
+include(cmake/rexglue_export_targets.cmake)
+
 # SDK install/export rules (skipped when consumed as a subdirectory)
 if(PROJECT_IS_TOP_LEVEL)
     include(cmake/rexglue_devenv.cmake)
@@ -313,4 +348,13 @@ else()
     set(REXGLUE_SHARE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/ui" PARENT_SCOPE)
     set(REXGLUE_SHARE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_helpers.cmake)
+    foreach(target IN LISTS REXGLUE_INSTALL_TARGETS REXGLUE_INSTALL_FIDELITYFX_TARGETS)
+        get_target_property(export_name ${target} EXPORT_NAME)
+        if(NOT export_name)
+            set(export_name ${target})
+        endif()
+        if(NOT TARGET rex::${export_name})
+            add_library(rex::${export_name} ALIAS ${target})
+        endif()
+    endforeach()
 endif()

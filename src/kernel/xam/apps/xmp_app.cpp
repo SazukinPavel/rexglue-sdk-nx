@@ -20,6 +20,8 @@
 #include <rex/filesystem/entry.h>
 #include <rex/filesystem/file.h>
 #include <rex/filesystem/vfs.h>
+#include <chrono>
+
 #include <rex/logging.h>
 #include <rex/string/utf8.h>
 #include <rex/system/xthread.h>
@@ -32,6 +34,29 @@ using namespace rex::system;
 using namespace rex::system::xam;
 namespace apps {
 using namespace rex::system;
+
+namespace {
+
+// Some games poll XMP from a thread of their own in a tight loop, so Xenia sleeps on every call from any thread but
+// the title's main one. Halo 3 calls XMPGetPlaybackController from its game loop a few times per frame, on a thread
+// the kernel does not count as the main one: 10 ms a call was a third of its frame time (stack samples). So the
+// sleep is kept for a real tight loop only: more than kCallsPerWindow calls from one thread within one window.
+void ThrottleTightPoll(std::chrono::milliseconds delay) {
+  constexpr auto kWindow = std::chrono::milliseconds(16);
+  constexpr uint32_t kCallsPerWindow = 8;
+  thread_local std::chrono::steady_clock::time_point window_start;
+  thread_local uint32_t calls = 0;
+  const auto now = std::chrono::steady_clock::now();
+  if (now - window_start >= kWindow) {
+    window_start = now;
+    calls = 0;
+  }
+  if (++calls > kCallsPerWindow) {
+    rex::thread::Sleep(delay);
+  }
+}
+
+}  // namespace
 
 XmpApp::XmpApp(KernelState* kernel_state)
     : App(kernel_state, 0xFA),
@@ -361,7 +386,7 @@ X_HRESULT XmpApp::XMPGetStatus(uint32_t state_ptr) {
   if (!XThread::GetCurrentThread()->main_thread()) {
     // Some stupid games will hammer this on a thread - induce a delay
     // here to keep from starving real threads.
-    rex::thread::Sleep(std::chrono::milliseconds(1));
+    ThrottleTightPoll(std::chrono::milliseconds(1));
   }
 
   REXKRNL_TRACE("XMPGetStatus({:08X})", state_ptr);
@@ -770,13 +795,29 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       }* args = memory_->TranslateVirtual<decltype(args)>(buffer_ptr);
       static_assert_size(decltype(*args), 12);
 
-      assert_true((args->xmp_client == 0x00000002 && args->controller == 0x00000000) ||
+      // nfsmw: XMPRestoreBackgroundMusic sends (2, 4, 0) on this kernel version.
+      assert_true((args->xmp_client == 0x00000002 &&
+                   (args->controller == 0x00000000 || args->controller == 0x00000004)) ||
                   (args->xmp_client == 0x00000000 && args->controller == 0x00000001));
       REXKRNL_DEBUG("XMPSetPlaybackController({:08X}, {:08X})", uint32_t(args->controller),
                     uint32_t(args->playback_client));
 
       playback_client_ = PlaybackClient(uint32_t(args->playback_client));
-      kernel_state_->BroadcastNotification(kMsgPlaybackControllerChanged, !args->playback_client);
+      // nfsmw: the parameter of XN_XMP_PLAYBACKCONTROLLERCHANGED says whether the title may play
+      // its own music, the same thing XMPTitleHasPlaybackControl answers (TRUE here, from
+      // XMPGetPlaybackController's 0/0). It was !playback_client, so XMPOverrideBackgroundMusic
+      // (2, 0, 1), the title taking control, told the game that the user's music had it: NFS MW
+      // copies that parameter into its flag (sub_825E3230, flag at 0x828F6018), fades its music
+      // out and then clears the music buffer on every pass, so races had no music while the
+      // stream kept being read and decoded. There is no system music player here, so the title
+      // has control unless the system player is the one playing.
+      const bool title_has_control =
+          playback_client_ == PlaybackClient::kTitle || state_ != State::kPlaying;
+      REXKRNL_INFO("[xmp] XMPSetPlaybackController({}, {}, {}) -> el titulo controla la musica: {}",
+                   uint32_t(args->xmp_client), uint32_t(args->controller),
+                   uint32_t(args->playback_client), title_has_control ? 1 : 0);
+      kernel_state_->BroadcastNotification(kMsgPlaybackControllerChanged,
+                                           title_has_control ? 1u : 0u);
       return X_E_SUCCESS;
     }
     case 0x0007001B: {
@@ -797,7 +838,7 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
 
       if (!XThread::GetCurrentThread()->main_thread()) {
         // Atrain spawns a thread 82437FD0 to call this in a tight loop forever.
-        rex::thread::Sleep(std::chrono::milliseconds(10));
+        ThrottleTightPoll(std::chrono::milliseconds(10));
       }
 
       return X_E_SUCCESS;
