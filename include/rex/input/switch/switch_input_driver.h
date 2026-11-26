@@ -19,6 +19,14 @@
 
 namespace rex::input::nx {
 
+// How the face buttons reach the game when input_xbox_layout is false: by
+// letter (A is the Xbox A) or by position (the bottom button is the Xbox A).
+// A title sets it as it goes, e.g. by letter in its menus, so A accepts and B
+// goes back as in other Switch games, and by position in play, where the
+// game's layout was made for the Xbox pad. By letter until a title says.
+enum class FaceLayout : uint8_t { kLetter, kPosition };
+void SetFaceLayoutHint(FaceLayout layout);
+
 // Polls the pads directly from HID shared memory on the calling guest thread.
 // Unlike the SDL driver it needs no window and no UI-thread event pump.
 //

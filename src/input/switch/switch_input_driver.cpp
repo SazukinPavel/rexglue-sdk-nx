@@ -28,8 +28,9 @@
 // an Xbox pad: the bottom one (B on the Switch) acts as A, the mapping of 1.0.0. It applies at once;
 // the settings menu reads it too (window_switch.cpp).
 REXCVAR_DEFINE_BOOL(input_xbox_layout, false, "Input",
-                    "Face buttons by position, as on an Xbox pad (the bottom button, B, acts as A). "
-                    "false = by letter: A accepts and B goes back");
+                    "Face buttons by position, as on an Xbox pad (the bottom button, B, acts as A), "
+                    "everywhere. false = by letter: A accepts and B goes back, unless the title "
+                    "asks for positions where it knows the game is being played");
 
 namespace rex::ui {
 // rex/ui/overlay/debug_overlay.h (not included here because it pulls in ImGui).
@@ -37,6 +38,14 @@ bool DebugOverlayAbierto();
 }  // namespace rex::ui
 
 namespace rex::input::nx {
+
+namespace {
+std::atomic<FaceLayout> g_face_layout_hint{FaceLayout::kLetter};
+}  // namespace
+
+void SetFaceLayoutHint(FaceLayout layout) {
+  g_face_layout_hint.store(layout, std::memory_order_relaxed);
+}
 
 namespace {
 
@@ -298,7 +307,10 @@ void SwitchInputDriver::Poll(size_t index) {
   X_INPUT_GAMEPAD gamepad{};
   uint16_t buttons = 0;
   const auto& frontales =
-      REXCVAR_GET(input_xbox_layout) ? kFrontalesPorPosicion : kFrontalesPorLetra;
+      REXCVAR_GET(input_xbox_layout) ||
+              g_face_layout_hint.load(std::memory_order_relaxed) == FaceLayout::kPosition
+          ? kFrontalesPorPosicion
+          : kFrontalesPorLetra;
   for (const ButtonMapping& mapping : frontales) {
     if (held & mapping.npad) {
       buttons |= mapping.xinput;
