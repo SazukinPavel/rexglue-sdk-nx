@@ -337,6 +337,18 @@ void SwitchAudioSystem::FillAndAppend(size_t buffer_index) {
   // The host's own players play alongside the guest; their gain already holds
   // audio_volume.
   RexSwitchMixHostStreams(output.mix.data(), kBufferSamples);
+  // The music (host) and the sound effects (guest) are mixed here, so their sum
+  // can pass full scale where on the console a hardware mixer kept them apart:
+  // SotN's loud hits over its music went to 1.1 and were clipped, a crackle.
+  // A soft knee above 0.8 keeps everything below it untouched and bends the
+  // rest towards 1.0 instead of cutting it off.
+  for (float& value : output.mix) {
+    const float magnitude = std::fabs(value);
+    if (magnitude > 0.8f && std::isfinite(value)) {
+      const float bent = 0.8f + 0.2f * std::tanh((magnitude - 0.8f) / 0.2f);
+      value = std::copysign(bent, value);
+    }
+  }
   s16* samples = output.samples[buffer_index];
   bool pcm_nonzero = false;
   // How much the mix saturates before it is clipped (the crackling in handheld mode). Counting only.
