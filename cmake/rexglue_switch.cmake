@@ -125,6 +125,9 @@ function(rexglue_switch_configure_target target_name)
     # objects are already inside rexruntime.
     target_include_directories(${target_name} PRIVATE
         $<TARGET_PROPERTY:imgui,INTERFACE_INCLUDE_DIRECTORIES>)
+    # The title sees the SDK's stand-ins too (SDL3/, netinet/, endian.h).
+    target_include_directories(${target_name} SYSTEM BEFORE PRIVATE
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../switch_compat")
 endfunction()
 
 #----------------------------------------------------------
