@@ -9,6 +9,7 @@
 #include <rex/audio/ducking.h>
 #include <rex/audio/flags.h>
 #include <rex/logging.h>
+#include <rex/platform.h>
 
 #include <SDL3/SDL.h>
 
@@ -437,10 +438,26 @@ bool WmaPlayer::DrainDecoder() {
   return true;
 }
 
+#if REX_PLATFORM_SWITCH
+// core/threading_switch.cpp
+extern "C" void RexSwitchSetCurrentThreadPriority(int priority);
+#endif
+
 void WmaPlayer::ThreadMain() {
   using namespace std::chrono_literals;
-  // Keep roughly this many bytes of decoded audio buffered ahead.
+#if REX_PLATFORM_SWITCH
+  // Above the guest's threads (0x3B), which keep every core busy: at the guest's own priority
+  // this thread went without a core for over a second in the Dracula fight, and the music
+  // stopped for half a second. It decodes for a few milliseconds at a time, so it takes little.
+  RexSwitchSetCurrentThreadPriority(0x2C);
+#endif
+  // Keep roughly this many bytes of decoded audio buffered ahead: 2 s on the Switch (0.5 s
+  // elsewhere), so a stall of the thread is covered rather than heard.
+#if REX_PLATFORM_SWITCH
+  const int target_queued = 44100 * 2 * static_cast<int>(sizeof(float)) * 2;
+#else
   const int target_queued = 44100 * 2 * static_cast<int>(sizeof(float)) / 2;  // ~0.5s
+#endif
   float last_applied_gain = -1.0f;  // unreachable by the formula below, forces the first apply
 
   while (running_.load()) {

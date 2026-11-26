@@ -92,6 +92,12 @@ struct SDL_AudioStream {
     }
   }
 
+  // Underruns: a player that did not keep the queue filled. Logged (a few, then
+  // counted) because a music stream that runs dry is a gap in the music.
+  bool playing_data = false;  // it has had PCM since it was last empty
+  uint32_t underruns = 0;
+  std::chrono::steady_clock::time_point dry_since{};
+
   // Adds up to `frames` frames at 48 kHz into out (interleaved stereo).
   void MixInto(float* out, uint32_t frames) {
     if (paused || spec.freq <= 0)
@@ -99,8 +105,25 @@ struct SDL_AudioStream {
     const double step = double(spec.freq) / 48000.0;
     for (uint32_t i = 0; i < frames; ++i) {
       const size_t index = size_t(position);
-      if (index + 1 >= Frames())
+      if (index + 1 >= Frames()) {
+        if (playing_data) {
+          playing_data = false;
+          dry_since = std::chrono::steady_clock::now();
+          if (++underruns <= 40) {
+            REXLOG_WARN("[audio] host stream ran dry (#{}, {} Hz): the player was not keeping up",
+                        underruns, spec.freq);
+          }
+        }
         break;
+      }
+      if (!playing_data) {
+        playing_data = true;
+        if (dry_since != std::chrono::steady_clock::time_point{} && underruns <= 40) {
+          REXLOG_WARN("[audio] host stream fed again after {:.0f} ms",
+                      std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - dry_since).count());
+        }
+      }
       const float t = float(position - double(index));
       for (int c = 0; c < 2; ++c) {
         const float a = pcm[index * 2 + c];
