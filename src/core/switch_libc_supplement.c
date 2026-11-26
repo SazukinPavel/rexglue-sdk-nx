@@ -221,3 +221,16 @@ void __assert_func(const char* file, int line, const char* func, const char* exp
     }
     diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_ShouldNotHappen));
 }
+
+/*
+ * pthread_detach (libsysbase) calls __syscall_thread_detach, which libnx does not provide, and
+ * returns ENOSYS without it: std::thread::detach() then throws and the process terminates
+ * (NocturneRecomp's randomizer generator, its update check). Accepted as a no-op: a detached
+ * thread runs and finishes as usual, and only its Thread object and stack are never given back,
+ * which for the handful of short-lived detached threads a title starts is a fixed, small leak.
+ */
+struct __pthread_t;
+int __syscall_thread_detach(struct __pthread_t* thread) {
+    (void)thread;
+    return 0;
+}
