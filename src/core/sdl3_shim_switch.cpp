@@ -473,9 +473,13 @@ SDL_Gamepad* SDL_OpenGamepad(SDL_JoystickID) {
   std::lock_guard<std::mutex> lock(g_pad_mutex);
   if (!g_pad) {
     g_pad = new SDL_Gamepad();
-    // HID is configured by the SDK's input driver (padConfigureInput); this is
-    // a second reader of the same shared memory.
+    // The SDK's input driver configures HID too, but only once the runtime is
+    // up: a screen before it (NocturneRecomp's start screen) found no pads.
+    // Configuring it again later is harmless; this is then a second reader of
+    // the same shared memory.
+    padConfigureInput(4, HidNpadStyleSet_NpadStandard);  // as the SDK driver: players 1-4
     padInitializeDefault(&g_pad->pad);
+    padUpdate(&g_pad->pad);
   }
   return g_pad;
 }
