@@ -5,11 +5,12 @@
  * @license     BSD 3-Clause License
  *              See LICENSE file in the project root for full license text.
  *
- * What each part does is in the header. Audio streams are a paced sink for
- * now: the data is dropped, but the queue drains at the stream's own rate, so a
- * player that waits on SDL_GetAudioStreamQueued keeps real time instead of
- * decoding a whole song at once. Mixing them into the SDK's audout output is a
- * later step.
+ * What each part does is in the header. Audio streams are real: each keeps
+ * its PCM as stereo float at its own rate, and SwitchAudioSystem's output
+ * thread mixes every unpaused stream into the audout buffer it is filling
+ * (RexSwitchMixHostStreams), resampled to 48 kHz. The queue drains as it is
+ * played, so a player that waits on SDL_GetAudioStreamQueued keeps real time.
+ * The WMA music player and the JP movies' PCM go through here.
  */
 
 #if defined(__SWITCH__)
@@ -18,6 +19,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <deque>
+#include <vector>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -50,19 +53,80 @@ struct SDL_AudioStream {
   SDL_AudioSpec spec{};
   float gain = 1.0f;
   bool paused = true;
-  double queued = 0.0;  // bytes
-  std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+  // Stereo frames at spec.freq, interleaved L R, and how far into the first one
+  // the resampler is.
+  std::deque<float> pcm;
+  double position = 0.0;
 
-  // Drains what the device would have played since the last call.
-  void Drain() {
-    auto now = std::chrono::steady_clock::now();
-    if (!paused && spec.freq > 0) {
-      double seconds = std::chrono::duration<double>(now - last).count();
-      queued = std::max(0.0, queued - seconds * spec.freq * BytesPerFrame(spec));
+  size_t Frames() const { return pcm.size() / 2; }
+
+  // Appends len bytes in spec's format as stereo float (mono doubled, channels
+  // past the second dropped).
+  void Append(const void* buf, int len) {
+    const int channels = std::max(spec.channels, 1);
+    const int frame_bytes = BytesPerFrame(spec);
+    const int frames = len / frame_bytes;
+    const auto* bytes = static_cast<const uint8_t*>(buf);
+    for (int f = 0; f < frames; ++f) {
+      float sample[2] = {0.0f, 0.0f};
+      for (int c = 0; c < std::min(channels, 2); ++c) {
+        const uint8_t* at = bytes + f * frame_bytes + c * (frame_bytes / channels);
+        if (spec.format == SDL_AUDIO_F32LE) {
+          std::memcpy(&sample[c], at, 4);
+        } else if (spec.format == SDL_AUDIO_S32LE) {
+          int32_t v;
+          std::memcpy(&v, at, 4);
+          sample[c] = float(v) / 2147483648.0f;
+        } else {
+          int16_t v;
+          std::memcpy(&v, at, 2);
+          sample[c] = float(v) / 32768.0f;
+        }
+      }
+      if (channels == 1)
+        sample[1] = sample[0];
+      pcm.push_back(sample[0]);
+      pcm.push_back(sample[1]);
     }
-    last = now;
+  }
+
+  // Adds up to `frames` frames at 48 kHz into out (interleaved stereo).
+  void MixInto(float* out, uint32_t frames) {
+    if (paused || spec.freq <= 0)
+      return;
+    const double step = double(spec.freq) / 48000.0;
+    for (uint32_t i = 0; i < frames; ++i) {
+      const size_t index = size_t(position);
+      if (index + 1 >= Frames())
+        break;
+      const float t = float(position - double(index));
+      for (int c = 0; c < 2; ++c) {
+        const float a = pcm[index * 2 + c];
+        const float b = pcm[(index + 1) * 2 + c];
+        out[i * 2 + c] += (a + (b - a) * t) * gain;
+      }
+      position += step;
+    }
+    const size_t consumed = std::min(size_t(position), Frames());
+    pcm.erase(pcm.begin(), pcm.begin() + consumed * 2);
+    position -= double(consumed);
   }
 };
+
+namespace {
+std::mutex g_streams_mutex;
+std::vector<SDL_AudioStream*> g_streams;
+}  // namespace
+
+// Called by SwitchAudioSystem for every audout buffer it fills: the open
+// streams' PCM, added to the guest's mix.
+extern "C" void RexSwitchMixHostStreams(float* stereo, uint32_t frames) {
+  std::lock_guard<std::mutex> list_lock(g_streams_mutex);
+  for (SDL_AudioStream* stream : g_streams) {
+    std::lock_guard<std::mutex> lock(stream->mutex);
+    stream->MixInto(stereo, frames);
+  }
+}
 
 struct SDL_IOStream {
   FILE* file;
@@ -123,17 +187,26 @@ SDL_AudioStream* SDL_OpenAudioDeviceStream(SDL_AudioDeviceID, const SDL_AudioSpe
   auto* stream = new SDL_AudioStream();
   if (spec)
     stream->spec = *spec;
+  std::lock_guard<std::mutex> lock(g_streams_mutex);
+  g_streams.push_back(stream);
   return stream;
 }
 
-void SDL_DestroyAudioStream(SDL_AudioStream* stream) { delete stream; }
+void SDL_DestroyAudioStream(SDL_AudioStream* stream) {
+  if (!stream)
+    return;
+  {
+    std::lock_guard<std::mutex> lock(g_streams_mutex);
+    g_streams.erase(std::remove(g_streams.begin(), g_streams.end(), stream), g_streams.end());
+  }
+  delete stream;
+}
 
-bool SDL_PutAudioStreamData(SDL_AudioStream* stream, const void*, int len) {
-  if (!stream || len < 0)
+bool SDL_PutAudioStreamData(SDL_AudioStream* stream, const void* buf, int len) {
+  if (!stream || len < 0 || (len && !buf))
     return SDL_SetError("invalid audio stream");
   std::lock_guard<std::mutex> lock(stream->mutex);
-  stream->Drain();
-  stream->queued += len;
+  stream->Append(buf, len);
   return true;
 }
 
@@ -143,8 +216,7 @@ int SDL_GetAudioStreamQueued(SDL_AudioStream* stream) {
   if (!stream)
     return -1;
   std::lock_guard<std::mutex> lock(stream->mutex);
-  stream->Drain();
-  return int(stream->queued);
+  return int(stream->Frames() * size_t(BytesPerFrame(stream->spec)));
 }
 
 bool SDL_SetAudioStreamGain(SDL_AudioStream* stream, float gain) {
@@ -172,7 +244,8 @@ bool SDL_SetAudioStreamFormat(SDL_AudioStream* stream, const SDL_AudioSpec* src_
   if (!stream)
     return false;
   std::lock_guard<std::mutex> lock(stream->mutex);
-  stream->Drain();
+  // Already queued PCM is stereo float and stays valid; only its rate would be
+  // misread, and the players change the format only between songs.
   if (src_spec)
     stream->spec = *src_spec;
   return true;
@@ -182,7 +255,6 @@ bool SDL_PauseAudioStreamDevice(SDL_AudioStream* stream) {
   if (!stream)
     return false;
   std::lock_guard<std::mutex> lock(stream->mutex);
-  stream->Drain();
   stream->paused = true;
   return true;
 }
@@ -191,7 +263,6 @@ bool SDL_ResumeAudioStreamDevice(SDL_AudioStream* stream) {
   if (!stream)
     return false;
   std::lock_guard<std::mutex> lock(stream->mutex);
-  stream->Drain();
   stream->paused = false;
   return true;
 }

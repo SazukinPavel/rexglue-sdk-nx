@@ -28,6 +28,8 @@
 // Passive counters: the audio thread neither writes reports nor pauses the game.
 extern "C" void RexSwitchPerfAdd(unsigned id, u64 value);
 extern "C" void RexSwitchPerfMax(unsigned id, u64 value);
+// core/sdl3_shim_switch.cpp: the host-side SDL audio streams (WMA music, movie PCM).
+extern "C" void RexSwitchMixHostStreams(float* stereo, uint32_t frames);
 
 REXCVAR_DEFINE_BOOL(audio_mute, false, "Audio", "Mute audio output");
 // Read by the WMA and PCM players (rex/audio/flags.h); the SDL driver defines it on desktop.
@@ -332,6 +334,9 @@ void SwitchAudioSystem::FillAndAppend(size_t buffer_index) {
       }
     }
   }
+  // The host's own players play alongside the guest; their gain already holds
+  // audio_volume.
+  RexSwitchMixHostStreams(output.mix.data(), kBufferSamples);
   s16* samples = output.samples[buffer_index];
   bool pcm_nonzero = false;
   // How much the mix saturates before it is clipped (the crackling in handheld mode). Counting only.
