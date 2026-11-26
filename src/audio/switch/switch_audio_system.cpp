@@ -172,6 +172,7 @@ struct SwitchAudioSystem::Output {
   std::array<AudioOutBuffer, kBufferCount> buffers{};
   std::array<s16*, kBufferCount> samples{};
   std::array<float, kBufferSamples * 2> mix{};
+  float limiter_gain = 1.0f;  // FillAndAppend's gain riding, carried between buffers
   // audio_volcado_inicio_s: buffers appended so far, and the recording (stereo s16) with its gaps.
   uint64_t buffers_appended = 0;
   std::vector<s16> volcado;
@@ -340,14 +341,34 @@ void SwitchAudioSystem::FillAndAppend(size_t buffer_index) {
   // The music (host) and the sound effects (guest) are mixed here, so their sum
   // can pass full scale where on the console a hardware mixer kept them apart:
   // SotN's loud hits over its music went to 1.1 and were clipped, a crackle.
-  // A soft knee above 0.8 keeps everything below it untouched and bends the
-  // rest towards 1.0 instead of cutting it off.
-  for (float& value : output.mix) {
-    const float magnitude = std::fabs(value);
-    if (magnitude > 0.8f && std::isfinite(value)) {
-      const float bent = 0.8f + 0.2f * std::tanh((magnitude - 0.8f) / 0.2f);
-      value = std::copysign(bent, value);
+  // A per-sample soft clip only turned that into a quieter distortion, so the
+  // gain rides instead: each buffer's peak sets a gain that keeps it under
+  // kCeiling, reached with a ramp across the buffer (no step, no distortion)
+  // and released slowly. The soft clip stays as a backstop for a buffer whose
+  // peak jumps faster than the ramp.
+  {
+    constexpr float kCeiling = 0.89f;          // about -1 dBFS
+    constexpr float kReleasePerBuffer = 1.02f;  // about 1 dB per 100 ms
+    float peak = 0.0f;
+    for (float value : output.mix) {
+      if (std::isfinite(value))
+        peak = std::max(peak, std::fabs(value));
     }
+    const float wanted = peak > kCeiling ? kCeiling / peak : 1.0f;
+    float target = std::min(wanted, std::min(1.0f, output.limiter_gain * kReleasePerBuffer));
+    const float start = output.limiter_gain;
+    const size_t frames = output.mix.size() / 2;
+    for (size_t i = 0; i < frames; ++i) {
+      const float gain = start + (target - start) * float(i + 1) / float(frames);
+      for (size_t c = 0; c < 2; ++c) {
+        float& value = output.mix[i * 2 + c];
+        value *= gain;
+        const float magnitude = std::fabs(value);
+        if (magnitude > 0.95f && std::isfinite(value))
+          value = std::copysign(0.95f + 0.05f * std::tanh((magnitude - 0.95f) / 0.05f), value);
+      }
+    }
+    output.limiter_gain = target;
   }
   s16* samples = output.samples[buffer_index];
   bool pcm_nonzero = false;
