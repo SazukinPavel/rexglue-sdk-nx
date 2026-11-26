@@ -77,6 +77,10 @@ NX_NORETURN void __libnx_exit(int rc);
 #include <string_view>
 #include <unordered_map>
 
+#if REX_PLATFORM_SWITCH
+REXCVAR_DEFINE_BOOL(switch_debug_overlay_at_boot, false, "UI",
+                    "Switch: show the FPS overlay from start-up (L+R+Up toggles it)");
+#endif
 REXCVAR_DEFINE_STRING(gpu_plugin, "", "GPU",
                       "GPU emulation plugin to load at startup (e.g. 'xenos'); empty disables "
                       "GPU emulation")
@@ -665,9 +669,9 @@ void ReXApp::SetupOverlays(rex::ui::Presenter* presenter, rex::ui::ImmediateDraw
       },
       [this] { return static_cast<bool>(debug_overlay_); }, "Debug###overlay_debug");
 #if REX_PLATFORM_SWITCH
-  // Show the on-screen stats overlay (guest FPS / frame time) from boot on the Switch, where
-  // there is no keyboard to press F3. Toggle with L+R+Up.
-  if (!debug_overlay_) {
+  // The on-screen stats overlay (guest FPS / frame time) from boot, when asked for: there is no
+  // keyboard to press F3 on the Switch. Toggle with L+R+Up.
+  if (!debug_overlay_ && REXCVAR_GET(switch_debug_overlay_at_boot)) {
     debug_overlay_ = std::make_unique<ui::DebugOverlayDialog>(
         imgui_drawer_.get(), frame_stats_provider_, frame_detail_provider_);
     debug_overlay_->SetShowPerfCounters(debug_overlay_show_perf_counters_);
