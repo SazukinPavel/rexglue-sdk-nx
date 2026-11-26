@@ -49,8 +49,10 @@ REXCVAR_DEFINE_INT32(audio_volcado_inicio_s, 0, "Audio",
                      "Pruebas: a partir de este segundo de audio, guarda en logs/rex/audio_volcado.wav lo que sale "
                      "por audout (audio_volcado_duracion_s segundos) y en audio_volcado.txt los huecos; 0 = nunca")
     .range(0, 3600);
+// Up to 3 minutes (35 MB of RAM while recording). It was 60: a longer value in the config is
+// rejected as out of range, and the recording quietly stayed at the default 10 s.
 REXCVAR_DEFINE_INT32(audio_volcado_duracion_s, 10, "Audio", "Pruebas: segundos de audio_volcado_inicio_s")
-    .range(1, 60);
+    .range(1, 180);
 
 extern "C" const char* RexSwitchLogDir(void);
 
