@@ -11,7 +11,8 @@
  *   - audio streams are real (audout, see the .cpp);
  *   - dialogs report "cancelled", message boxes go to the log and pick the
  *     default button;
- *   - windows, renderers, gamepads and sensors do not exist (creation fails,
+ *   - one gamepad (player 1, read from HID, face buttons by letter);
+ *   - windows, renderers and sensors do not exist (creation fails,
  *     enumerations are empty);
  *   - files are stdio.
  *

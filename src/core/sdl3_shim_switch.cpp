@@ -17,6 +17,8 @@
 
 #include <SDL3/SDL.h>
 
+#include <switch.h>
+
 #include <algorithm>
 #include <chrono>
 #include <deque>
@@ -418,19 +420,103 @@ void SDL_DestroyTexture(SDL_Texture*) {}
 
 void SDL_SetEventEnabled(Uint32, bool) {}
 
-/* ---- gamepads, sensors, locales: none ---- */
+/* ---- gamepads (player 1, from HID); sensors and locales: none ---- */
+
+// One gamepad: the handheld controllers or player 1's, as the SDK's own
+// driver merges them, read from HID here. For host screens that poll SDL
+// directly (NocturneRecomp's start screen). The face buttons go by letter, as
+// everywhere on the Switch build: SDL's SOUTH (the Xbox A, which ImGui takes
+// as accept) is the Switch's A.
+}  // extern "C"
+
+struct SDL_Gamepad {
+  PadState pad{};
+};
+
+namespace {
+std::mutex g_pad_mutex;
+SDL_Gamepad* g_pad = nullptr;
+
+uint64_t NpadButton(SDL_GamepadButton button) {
+  switch (button) {
+    case SDL_GAMEPAD_BUTTON_SOUTH: return HidNpadButton_A;
+    case SDL_GAMEPAD_BUTTON_EAST: return HidNpadButton_B;
+    case SDL_GAMEPAD_BUTTON_WEST: return HidNpadButton_Y;
+    case SDL_GAMEPAD_BUTTON_NORTH: return HidNpadButton_X;
+    case SDL_GAMEPAD_BUTTON_BACK: return HidNpadButton_Minus;
+    case SDL_GAMEPAD_BUTTON_START: return HidNpadButton_Plus;
+    case SDL_GAMEPAD_BUTTON_LEFT_STICK: return HidNpadButton_StickL;
+    case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return HidNpadButton_StickR;
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return HidNpadButton_L;
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return HidNpadButton_R;
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: return HidNpadButton_Up;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return HidNpadButton_Down;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return HidNpadButton_Left;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return HidNpadButton_Right;
+    default: return 0;
+  }
+}
+}  // namespace
+
+extern "C" {
 
 SDL_JoystickID* SDL_GetGamepads(int* count) {
+  auto* ids = static_cast<SDL_JoystickID*>(std::calloc(2, sizeof(SDL_JoystickID)));
+  if (ids)
+    ids[0] = 1;
   if (count)
-    *count = 0;
-  return static_cast<SDL_JoystickID*>(std::calloc(1, sizeof(SDL_JoystickID)));
+    *count = ids ? 1 : 0;
+  return ids;
 }
-SDL_Gamepad* SDL_OpenGamepad(SDL_JoystickID) { return nullptr; }
+
+SDL_Gamepad* SDL_OpenGamepad(SDL_JoystickID) {
+  std::lock_guard<std::mutex> lock(g_pad_mutex);
+  if (!g_pad) {
+    g_pad = new SDL_Gamepad();
+    // HID is configured by the SDK's input driver (padConfigureInput); this is
+    // a second reader of the same shared memory.
+    padInitializeDefault(&g_pad->pad);
+  }
+  return g_pad;
+}
+
+// Kept open: SDL hands out the same pad again, and nothing here owns a handle.
 void SDL_CloseGamepad(SDL_Gamepad*) {}
-bool SDL_GamepadConnected(SDL_Gamepad*) { return false; }
-void SDL_UpdateGamepads(void) {}
-bool SDL_GetGamepadButton(SDL_Gamepad*, SDL_GamepadButton) { return false; }
-Sint16 SDL_GetGamepadAxis(SDL_Gamepad*, SDL_GamepadAxis) { return 0; }
+
+bool SDL_GamepadConnected(SDL_Gamepad* gamepad) {
+  return gamepad && padIsConnected(&gamepad->pad);
+}
+
+void SDL_UpdateGamepads(void) {
+  std::lock_guard<std::mutex> lock(g_pad_mutex);
+  if (g_pad)
+    padUpdate(&g_pad->pad);
+}
+
+bool SDL_GetGamepadButton(SDL_Gamepad* gamepad, SDL_GamepadButton button) {
+  if (!gamepad)
+    return false;
+  const uint64_t mask = NpadButton(button);
+  return mask && (padGetButtons(&gamepad->pad) & mask) != 0;
+}
+
+Sint16 SDL_GetGamepadAxis(SDL_Gamepad* gamepad, SDL_GamepadAxis axis) {
+  if (!gamepad)
+    return 0;
+  const uint64_t held = padGetButtons(&gamepad->pad);
+  switch (axis) {
+    case SDL_GAMEPAD_AXIS_LEFT_TRIGGER: return (held & HidNpadButton_ZL) ? 32767 : 0;
+    case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: return (held & HidNpadButton_ZR) ? 32767 : 0;
+    default: break;
+  }
+  const HidAnalogStickState stick =
+      padGetStickPos(&gamepad->pad,
+                     (axis == SDL_GAMEPAD_AXIS_RIGHTX || axis == SDL_GAMEPAD_AXIS_RIGHTY) ? 1 : 0);
+  // HID's y grows upwards, SDL's downwards.
+  const int value = (axis == SDL_GAMEPAD_AXIS_LEFTX || axis == SDL_GAMEPAD_AXIS_RIGHTX) ? stick.x
+                                                                                       : -stick.y;
+  return Sint16(std::clamp(value, -32768, 32767));
+}
 
 SDL_SensorID* SDL_GetSensors(int* count) {
   if (count)
