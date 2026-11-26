@@ -30,6 +30,8 @@ extern "C" void RexSwitchPerfAdd(unsigned id, u64 value);
 extern "C" void RexSwitchPerfMax(unsigned id, u64 value);
 
 REXCVAR_DEFINE_BOOL(audio_mute, false, "Audio", "Mute audio output");
+// Read by the WMA and PCM players (rex/audio/flags.h); the SDL driver defines it on desktop.
+REXCVAR_DEFINE_DOUBLE(audio_volume, 1.0, "Audio", "Master volume (0.0 - 1.0)").range(0.0, 1.0);
 REXCVAR_DEFINE_BOOL(audio_switch_bomba, true, "Audio",
                     "Pedir al juego una trama cada 5,333 ms (bomba de 187,5 Hz, como "
                     "MarathonRecomp-NX) en vez de 4 seguidas al consumir cada bufer de audout, que "

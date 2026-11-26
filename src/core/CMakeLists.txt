@@ -112,6 +112,8 @@ elseif(REXGLUE_PLATFORM_SWITCH)
         fiber_switch.cpp guest_memory_switch.cpp mapped_memory_switch.cpp
         memory_switch.cpp seh_switch.cpp switch_libc_supplement.c
         sdl3_shim_switch.cpp
+        platform/process_switch.cpp
+        net/http_stub.cpp
     )
 endif()
 
