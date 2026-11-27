@@ -12,6 +12,8 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <mutex>
+#include <thread>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -49,10 +51,11 @@ REXCVAR_DEFINE_INT32(audio_volcado_inicio_s, 0, "Audio",
                      "Pruebas: a partir de este segundo de audio, guarda en logs/rex/audio_volcado.wav lo que sale "
                      "por audout (audio_volcado_duracion_s segundos) y en audio_volcado.txt los huecos; 0 = nunca")
     .range(0, 3600);
-// Up to 3 minutes (35 MB of RAM while recording). It was 60: a longer value in the config is
-// rejected as out of range, and the recording quietly stayed at the default 10 s.
+// Up to 20 minutes: it is written to the SD in chunks of 20 s, so only that much is in RAM. It was
+// 60: a longer value in the config is rejected as out of range, and the recording quietly stayed
+// at the default 10 s.
 REXCVAR_DEFINE_INT32(audio_volcado_duracion_s, 10, "Audio", "Pruebas: segundos de audio_volcado_inicio_s")
-    .range(1, 180);
+    .range(1, 1200);
 
 extern "C" const char* RexSwitchLogDir(void);
 
@@ -180,6 +183,7 @@ struct SwitchAudioSystem::Output {
   std::vector<s16> volcado;
   std::string huecos;
   bool volcado_hecho = false;
+  bool volcado_started = false;  // the WAV exists: the next chunk appends
 };
 
 std::unique_ptr<AudioSystem> SwitchAudioSystem::Create(
@@ -409,6 +413,38 @@ void SwitchAudioSystem::FillAndAppend(size_t buffer_index) {
 
 // Testing (audio_volcado_inicio_s): what goes out, as a WAV, and the buffers that had a guest frame missing (each
 // 5.33 ms of silence), to find what makes the crackle. Written once, from this thread, when the recording is full.
+namespace {
+
+// The recording is appended to the WAV in chunks from a short-lived thread, so the audio thread
+// never waits on the SD card (a write of a few MB can take longer than the 64 ms of audio queued
+// ahead) and a recording cut short by quitting the game is still on the card, up to the last
+// chunk. The header's sizes are rewritten after each append.
+std::mutex g_volcado_file_mutex;
+
+void AppendVolcado(const std::string& path, bool first, std::vector<s16> chunk) {
+  std::lock_guard<std::mutex> lock(g_volcado_file_mutex);
+  FILE* f = std::fopen(path.c_str(), first ? "wb" : "r+b");
+  if (!f) {
+    return;
+  }
+  uint32_t header[11] = {0x46464952u, 0, 0x45564157u, 0x20746D66u, 16, 0x00020001u, 48000,
+                         48000 * 4, 0x00100004u, 0x61746164u, 0};  // RIFF/WAVE, PCM 2 ch 16 bits
+  if (first) {
+    std::fwrite(header, sizeof(header), 1, f);
+  }
+  std::fseek(f, 0, SEEK_END);
+  std::fwrite(chunk.data(), sizeof(s16), chunk.size(), f);
+  const long total = std::ftell(f);
+  const uint32_t datos = total > long(sizeof(header)) ? uint32_t(total - long(sizeof(header))) : 0;
+  header[1] = 36 + datos;
+  header[10] = datos;
+  std::fseek(f, 0, SEEK_SET);
+  std::fwrite(header, sizeof(header), 1, f);
+  std::fclose(f);
+}
+
+}  // namespace
+
 void SwitchAudioSystem::Volcar(const int16_t* samples, uint32_t frames_missing) {
   Output& output = *output_;
   const uint64_t n = output.buffers_appended++;
@@ -422,6 +458,7 @@ void SwitchAudioSystem::Volcar(const int16_t* samples, uint32_t frames_missing) 
   if (n < primero) {
     return;
   }
+  const std::string base = std::string(RexSwitchLogDir()) + "audio_volcado";
   if (frames_missing) {
     char linea[96];
     std::snprintf(linea, sizeof(linea), "bufer %llu (muestra %llu): %u tramas sin datos\n",
@@ -430,26 +467,30 @@ void SwitchAudioSystem::Volcar(const int16_t* samples, uint32_t frames_missing) 
     output.huecos += linea;
   }
   output.volcado.insert(output.volcado.end(), samples, samples + kBufferSamples * 2);
-  if (n + 1 < primero + cuantos) {
+  const bool ultimo = n + 1 >= primero + cuantos;
+  // Every 20 s of audio (7.7 MB), and at the end.
+  constexpr size_t kFlushSamples = 48000 * 2 * 20;
+  if (output.volcado.size() >= kFlushSamples || ultimo) {
+    std::vector<s16> chunk;
+    chunk.swap(output.volcado);
+    const bool first = !output.volcado_started;
+    output.volcado_started = true;
+    const std::string wav = base + ".wav";
+    if (ultimo) {
+      AppendVolcado(wav, first, std::move(chunk));  // the last one on this thread: the process may be next
+    } else {
+      std::thread(AppendVolcado, wav, first, std::move(chunk)).detach();
+    }
+    if (FILE* f = std::fopen((base + ".txt").c_str(), "wb")) {
+      std::fputs(output.huecos.empty() ? "sin huecos\n" : output.huecos.c_str(), f);
+      std::fclose(f);
+    }
+  }
+  if (!ultimo) {
     return;
   }
   output.volcado_hecho = true;
-  const std::string base = std::string(RexSwitchLogDir()) + "audio_volcado";
-  if (FILE* f = std::fopen((base + ".wav").c_str(), "wb")) {
-    const uint32_t datos = uint32_t(output.volcado.size() * sizeof(s16));
-    const uint32_t cabecera[] = {0x46464952u, 36 + datos, 0x45564157u, 0x20746D66u, 16, 0x00020001u, 48000,
-                                 48000 * 4, 0x00100004u, 0x61746164u, datos};  // RIFF/WAVE, PCM 2 ch 16 bits
-    std::fwrite(cabecera, sizeof(cabecera), 1, f);
-    std::fwrite(output.volcado.data(), sizeof(s16), output.volcado.size(), f);
-    std::fclose(f);
-  }
-  if (FILE* f = std::fopen((base + ".txt").c_str(), "wb")) {
-    std::fputs(output.huecos.empty() ? "sin huecos\n" : output.huecos.c_str(), f);
-    std::fclose(f);
-  }
   std::fprintf(stderr, "[audio] volcado: %s.wav (%d s desde el segundo %d)\n", base.c_str(), duracion_s, inicio_s);
-  output.volcado.clear();
-  output.volcado.shrink_to_fit();
 }
 
 void SwitchAudioSystem::PumpTick() {
