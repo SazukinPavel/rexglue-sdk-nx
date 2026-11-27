@@ -1,10 +1,9 @@
-> [!CAUTION]
-
 > **This fork adds a Nintendo Switch layer** (Horizon memory, threads, audio, input and window from
 > [nx-mod/rexglue-sdk-nx](https://github.com/nx-mod/rexglue-sdk-nx), an SDL3 stand-in, and the changes
 > [sotn-nx](https://github.com/SazukinPavel/sotn-nx) needs) on the `switch` branch. Set it up for a
 > Switch build with `python tools/switch_setup.py`.
 
+> [!CAUTION]
 > This project is in early development. Expect things to not work quite right and there to be significant changes and breaking public API updates as development progresses. Contributions and feedback are welcome, but please be aware that the codebase is still evolving rapidly.
 
 <h1 align="center">
