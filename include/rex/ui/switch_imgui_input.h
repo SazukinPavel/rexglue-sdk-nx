@@ -94,8 +94,8 @@ void LeerEntradaUi(EntradaUi& salida, float toque_a_logico_x, float toque_a_logi
 
 inline void ConfigurarNavegacion(ImGuiIO& io) {
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
-  // A accepts, as in the game; AplicarEntrada sets it every frame from input_xbox_layout.
-  io.ConfigNavSwapGamepadButtons = true;
+  // A accepts, as in the game: AplicarEntrada puts it on FaceDown (see there).
+  io.ConfigNavSwapGamepadButtons = false;
 }
 
 namespace detalle {
@@ -137,10 +137,13 @@ inline void AplicarEntrada(ImGuiIO& io, const EntradaUi& e, EstadoEntradaUi& est
   } else {
     io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
   }
-  // ImGui reads the buttons by position: it accepts with the bottom one (B on the Switch) and goes
-  // back with the right one (A). Swapped, A accepts and B goes back, as in the game with the mapping
-  // by letter.
-  io.ConfigNavSwapGamepadButtons = !e.por_posicion;
+  // ImGui's gamepad keys are named by position, Xbox style: FaceDown accepts and FaceRight goes
+  // back, in ImGui's navigation and in every screen that reads the keys itself (a title's own
+  // menus, such as NocturneRecomp's start screen). So the buttons are put on the keys the way the
+  // game takes them: by letter, A is FaceDown and B is FaceRight; by position (input_xbox_layout),
+  // the bottom button is. Swapping in ImGui instead (ConfigNavSwapGamepadButtons) left the screens
+  // that read the keys themselves with A as "back", which quit the start screen.
+  io.ConfigNavSwapGamepadButtons = false;
 
   const uint64_t leidos = e.mando_conectado ? e.botones : 0;
   // With L and R held, the D-pad and ZL are input driver shortcuts: they open and close menus or
@@ -163,8 +166,10 @@ inline void AplicarEntrada(ImGuiIO& io, const EntradaUi& e, EstadoEntradaUi& est
     uint64_t bit;
     ImGuiKey tecla;
   };
-  static constexpr Boton kBotones[] = {
-      {kBotonB, ImGuiKey_GamepadFaceDown},         {kBotonA, ImGuiKey_GamepadFaceRight},
+  const uint64_t acepta = e.por_posicion ? kBotonB : kBotonA;
+  const uint64_t vuelve = e.por_posicion ? kBotonA : kBotonB;
+  const Boton kBotones[] = {
+      {acepta, ImGuiKey_GamepadFaceDown},          {vuelve, ImGuiKey_GamepadFaceRight},
       {kBotonX, ImGuiKey_GamepadFaceUp},           {kBotonArriba, ImGuiKey_GamepadDpadUp},
       {kBotonAbajo, ImGuiKey_GamepadDpadDown},     {kBotonIzquierda, ImGuiKey_GamepadDpadLeft},
       {kBotonDerecha, ImGuiKey_GamepadDpadRight},  {kBotonL, ImGuiKey_GamepadL1},
