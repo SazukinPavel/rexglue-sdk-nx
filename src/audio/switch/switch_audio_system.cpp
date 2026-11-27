@@ -421,8 +421,15 @@ namespace {
 // chunk. The header's sizes are rewritten after each append.
 std::mutex g_volcado_file_mutex;
 
-void AppendVolcado(const std::string& path, bool first, std::vector<s16> chunk) {
+void AppendVolcado(const std::string& path, bool first, std::vector<s16> chunk,
+                   std::string huecos) {
   std::lock_guard<std::mutex> lock(g_volcado_file_mutex);
+  // The list of buffers with guest frames missing goes out here too, off the audio thread: opening
+  // a file there stalled it for a few buffers every 20 s, which the list then reported as gaps.
+  if (FILE* t = std::fopen((path.substr(0, path.size() - 4) + ".txt").c_str(), "wb")) {
+    std::fputs(huecos.empty() ? "sin huecos\n" : huecos.c_str(), t);
+    std::fclose(t);
+  }
   FILE* f = std::fopen(path.c_str(), first ? "wb" : "r+b");
   if (!f) {
     return;
@@ -477,13 +484,9 @@ void SwitchAudioSystem::Volcar(const int16_t* samples, uint32_t frames_missing) 
     output.volcado_started = true;
     const std::string wav = base + ".wav";
     if (ultimo) {
-      AppendVolcado(wav, first, std::move(chunk));  // the last one on this thread: the process may be next
+      AppendVolcado(wav, first, std::move(chunk), output.huecos);  // the last: the process may be next
     } else {
-      std::thread(AppendVolcado, wav, first, std::move(chunk)).detach();
-    }
-    if (FILE* f = std::fopen((base + ".txt").c_str(), "wb")) {
-      std::fputs(output.huecos.empty() ? "sin huecos\n" : output.huecos.c_str(), f);
-      std::fclose(f);
+      std::thread(AppendVolcado, wav, first, std::move(chunk), output.huecos).detach();
     }
   }
   if (!ultimo) {
