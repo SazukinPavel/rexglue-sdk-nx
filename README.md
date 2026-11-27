@@ -1,6 +1,6 @@
 > **This fork adds a Nintendo Switch layer** (Horizon memory, threads, audio, input and window from
 > [nx-mod/rexglue-sdk-nx](https://github.com/nx-mod/rexglue-sdk-nx), an SDL3 stand-in, and the changes
-> [sotn-nx](https://github.com/SazukinPavel/sotn-nx) needs) on the `switch` branch. Set it up for a
+> [NocturneRecomp-NX](https://github.com/SazukinPavel/NocturneRecomp-NX) needs) on the `switch` branch. Set it up for a
 > Switch build with `python tools/switch_setup.py`.
 
 > [!CAUTION]
